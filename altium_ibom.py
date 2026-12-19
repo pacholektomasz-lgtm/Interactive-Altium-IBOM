@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright 2026 Tomasz Pacholek
+# SPDX-License-Identifier: Apache-2.0
 """
 altium_ibom.py - generuje interaktywny BOM (jeden plik HTML) z pliku Altium .PcbDoc.
 

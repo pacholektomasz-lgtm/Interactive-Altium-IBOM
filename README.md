@@ -44,3 +44,9 @@ Open the generated HTML file in any modern browser. It is fully self-contained a
 - The highlight shape is the part's pads and silkscreen bounding box.
 - Placed status is stored in the browser's local storage for that HTML file, so export the report from the same browser you used.
 - The `.PcbDoc` format is undocumented; the parser was built from public reverse-engineering work (e.g. the KiCad Altium importer). If a file does not parse, please open an issue.
+
+## License
+
+Copyright 2026 Tomasz Pacholek
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
