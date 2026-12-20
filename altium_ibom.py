@@ -225,6 +225,9 @@ def parse_pcbdoc(path):
             sref=kv.get('SOURCEDESIGNATOR', ''), uid=kv.get('SOURCEUNIQUEID', ''),
             val='', pts=[]))
     if not comps:
+        if cf.read('EmbeddedBoards6/Data'):
+            raise ValueError('%s to panel (Embedded Boards) bez wlasnych komponentow - '
+                             'uruchom skrypt na pojedynczej plytce.' % os.path.basename(path))
         raise ValueError('Nie znaleziono komponentow w %s' % path)
 
     def comp_of(idx):
@@ -241,7 +244,8 @@ def parse_pcbdoc(path):
             c['val'] = pstr(s2)
         elif s1[41]:  # isDesignator - desygnator na PCB (np. C1_U_PS2 w kanalach)
             t = pstr(s2)
-            if t and not t.startswith('.'):
+            # tekst z kodami sterujacymi = odwolanie do WideStrings6 - wtedy zostaje SOURCEDESIGNATOR
+            if t and not t.startswith('.') and t.isprintable():
                 c['pcbref'] = t
     for c in comps:
         if c.get('pcbref'):
@@ -271,9 +275,12 @@ def parse_pcbdoc(path):
         side = 'F' if layer == L_TOP else 'B' if layer == L_BOTTOM else 'FB'
         px, py = x * IU2MM, y * IU2MM
         pw, ph = w * IU2MM, h * IU2MM
+        hole_mm = max(hole * IU2MM, 0.0)
+        if pw <= 0 or ph <= 0:  # otwor bez miedzi (NPTH) - rysuj sam otwor
+            pw = ph = hole_mm
         c = comp_of(cidx)
         pads.append(dict(c=-1 if c is None else cidx, x=r3(px), y=r3(-py), w=r3(pw), h=r3(ph),
-                         r=r3(-direction), s=shape, rr=rr, l=side, d=r3(hole * IU2MM),
+                         r=r3(-direction), s=shape, rr=rr, l=side, d=r3(hole_mm),
                          p1=1 if name in ('1', 'A1') else 0))
         if c is not None:
             for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
@@ -370,7 +377,20 @@ def parse_pcbdoc(path):
     # Grupowanie BOM odbywa sie w przegladarce, bo zalezy od wybranego wariantu.
     meta = [dict(sref=c['sref'], uid=c['uid']) for c in comps]
     return dict(comps=out_comps, pads=pads, silk=silk, copper=copper,
-                board=dict(outline=outline, bbox=[min(bx), min(by), max(bx), max(by)])), meta
+                board=dict(outline=outline, bbox=[min(bx), min(by), max(bx), max(by)],
+                           view=view_bbox(bx, by, out_comps, pads))), meta
+
+
+def view_bbox(bx, by, comps, pads):
+    """Obszar widoku: plytka + wszystkie elementy (takze lezace poza obrysem)."""
+    xs, ys = list(bx), list(by)
+    for p in pads:
+        xs.append(p['x']); ys.append(p['y'])
+    for c in comps:
+        r = math.hypot(max(abs(c['bb'][0]), abs(c['bb'][2])), max(abs(c['bb'][1]), abs(c['bb'][3])))
+        xs += [c['x'] - r, c['x'] + r]
+        ys += [c['y'] - r, c['y'] + r]
+    return [r3(min(xs)), r3(min(ys)), r3(max(xs)), r3(max(ys))]
 
 
 # --------------------------------------------------------------------------
@@ -405,6 +425,26 @@ def pipe_kv(s):
             k, v = part.split('=', 1)
             kv.setdefault(k.strip().upper(), v.strip())
     return kv
+
+
+def find_project(pcb_path):
+    """Zwraca .PrjPcb z folderu PCB, ktory zawiera ten .PcbDoc (DocumentPath=...).
+
+    Projekt, ktory nie odwoluje sie do danego PCB (np. stara kopia old.PcbDoc
+    lub plik z innego projektu), jest pomijany - jego warianty by nie pasowaly.
+    """
+    folder = os.path.dirname(pcb_path)
+    name = os.path.basename(pcb_path).lower()
+    candidates = sorted(glob.glob(os.path.join(folder, '*.PrjPcb')))
+    for prj in candidates:
+        for sec_name, sec in read_ini_sections(prj):
+            doc = sec.get('DocumentPath', '').replace('\\', '/')
+            if re.match(r'Document\d+$', sec_name, re.I) and '/' not in doc and doc.lower() == name:
+                return prj
+    if candidates:
+        print('Uwaga: zaden plik .PrjPcb w folderze nie zawiera %s - warianty pominiete '
+              '(mozna wskazac projekt opcja -p).' % os.path.basename(pcb_path))
+    return None
 
 
 def parse_variants(prj_path, comps, meta):
@@ -751,13 +791,13 @@ function readColors(){
     placed:'rgba(46,158,91,.5)', dnp:'rgba(140,140,140,.9)'};
 }
 function baseMatrix(v){
-  const r = v.canvas.getBoundingClientRect(), [x0,y0,x1,y1] = DATA.board.bbox;
+  const r = v.canvas.getBoundingClientRect(), [x0,y0,x1,y1] = DATA.board.view || DATA.board.bbox;
   const pad = 20, s = Math.min(Math.max(r.width-2*pad,10)/(x1-x0), Math.max(r.height-2*pad,10)/(y1-y0));
   return new DOMMatrix().translate(v.panx, v.pany).scale(v.zoom)
     .translate(r.width/2, r.height/2).scale((v.side==='B'?-1:1)*s, s).translate(-(x0+x1)/2, -(y0+y1)/2);
 }
 function pathPad(ctx, p){
-  const w=p.w, h=p.h; ctx.beginPath();
+  const w=Math.max(p.w,0), h=Math.max(p.h,0); ctx.beginPath();
   if(p.s===1 && Math.abs(w-h)<1e-3){ ctx.arc(0,0,w/2,0,2*Math.PI); return; }
   if(p.s===3){ const c=Math.min(w,h)*0.25, x=w/2, y=h/2;
     ctx.moveTo(-x+c,-y); ctx.lineTo(x-c,-y); ctx.lineTo(x,-y+c); ctx.lineTo(x,y-c); ctx.lineTo(x-c,y);
@@ -821,7 +861,7 @@ function draw(v){
     for(const c of DATA.comps){
       if(c.side!==v.side) continue;
       const w=c.bb[2]-c.bb[0], h=c.bb[3]-c.bb[1];
-      const fs=Math.min(Math.min(w,h)*0.55, Math.max(w,h)/Math.max(c.ref.length*0.65,1));
+      const fs=Math.min(Math.min(w,h)*0.55, Math.max(w,h)/Math.max(c.ref.length*0.65,1), 2.5);  // max 2.5 mm
       if(fs/px<7) continue;
       ctx.save(); ctx.translate(c.x,c.y); if(v.side==='B') ctx.scale(-1,1);
       ctx.font='600 '+fs+'px system-ui,sans-serif'; ctx.fillStyle=COL.ref; ctx.fillText(c.ref,0,0); ctx.restore();
@@ -1016,10 +1056,7 @@ def main():
     pcb = os.path.abspath(pcb)
     folder = os.path.dirname(pcb)
 
-    prj = args.prj
-    if not prj:
-        found = sorted(glob.glob(os.path.join(folder, '*.PrjPcb')))
-        prj = found[0] if found else None
+    prj = args.prj or find_project(pcb)
 
     title = args.title or os.path.splitext(os.path.basename(prj or pcb))[0]
     out = os.path.abspath(args.output or os.path.join(folder, 'BOM', title + '_ibom.html'))
